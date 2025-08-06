@@ -1,10 +1,9 @@
-use std::iter::Peekable;
-use std::slice::Iter;
-
-use crate::context::Context;
+use crate::tokens::Literal;
 use crate::tokens::Token;
 use crate::tokens::TokenFamily;
 use crate::tokens::TokenType;
+use std::iter::Peekable;
+use std::slice::Iter;
 
 pub enum Expr {
     Binary {
@@ -63,52 +62,30 @@ impl Expr {
 
 type TokenIterator<'a> = Peekable<Iter<'a, Token>>;
 
-/// # Grammar:
-///
-/// ```antlr
-///  expression: equality ;
-///  equality:   comparison (("!=" | "==") comparison)* ;
-/// ```
-///
-/// IF ctx.config.repeated_comparisons_as_syntax_error THEN
-/// ```antlr
-/// comparison:  term ((">" | ">=" | "<" | "<=") term)? ;
-/// ```
-/// ELSE
-/// ```antlr
-/// comparison:  term ((">" | ">=" | "<" | "<=") term)* ;
-/// ```
-/// END
-///
-/// ```antlr
-/// term:        factor (("-" | "+") factor)* ;
-/// factor:      unary  (("/" | "*") unary)* ;
-/// unary:       ("!" | "-") unary | primary ;
-/// primary:     NUMBER | STRING | "true" | "false" | "nil" | "(" expression ")" ;
-/// ```
-///
-/// ## Criticism:
-///
-/// The specification's comparison production is poorly designed; the
-/// consistency in parsing binary operators gained by allowing (a < b < c)
-/// despite its runtime invalidity is hardly worth the extra 2 or 3 lines it
-/// would have cost to change the production to:
-///
-/// ```ebnf
-/// comparison -> term ((">" | ">=" | "<" | "<=") term)?
-/// ```
-///
-/// Nonetheless, I chose to adhere to the spec on this issue by default. That
-/// said, I included a [flag](Config::repeated_comparisons_as_syntax_error) in
-/// the config to catch this error during parsing. The flag is implemented in
-/// the [parse_comparisons] function.
-fn parse_expressions(ctx: &Context, tokens: &mut TokenIterator) -> Option<Expr> {
-    parse_binary(
-        ctx,
+// The specification's comparison production is poorly designed; the
+// consistency in parsing binary operators gained by allowing (a < b < c)
+// despite its runtime invalidity is hardly worth the extra 2 or 3 lines it
+// would have cost to change the production to:
+//
+// ```antlr
+// comparison: term ((">" | ">=" | "<" | "<=") term)? ;
+// ```
+//
+// Nonetheless, I chose to adhere to the spec on this issue by default. That
+// said, I included a [flag](Config::repeated_comparisons_as_syntax_error) in
+// the config to catch this error during parsing. The flag is implemented in
+// the [parse_comparisons] function.
+pub fn parse_expressions(tokens: &mut TokenIterator) -> Option<Expr> {
+    let Some(e) = parse_binary(
         tokens,
         |t| t.token_type == TokenType::Comma,
         parse_equalities,
-    )
+    ) else {
+        // println!("failed to parse an expression; parse failed!");
+        return None;
+    };
+    // println!("successfully parsed an expression.");
+    return Some(e);
 }
 
 /// Parses productions of the form,
@@ -121,19 +98,18 @@ fn parse_expressions(ctx: &Context, tokens: &mut TokenIterator) -> Option<Expr> 
 /// token in the `family` [TokenFamily] (see [Token::family] for the mapping from
 /// [Token] to [TokenFamily]).
 fn parse_binary<F, G>(
-    ctx: &Context,
     tokens: &mut TokenIterator,
     is_operator: G,
     parse_next: F,
 ) -> Option<Expr>
 where
-    F: Fn(&Context, &mut TokenIterator) -> Option<Expr>,
+    F: Fn(&mut TokenIterator) -> Option<Expr>,
     G: Fn(&Token) -> bool,
 {
-    let mut expr = parse_next(ctx, tokens)?;
+    let mut expr = parse_next(tokens)?;
 
     while let Some(operator) = tokens.next_if(|&t| is_operator(t)) {
-        let right: Expr = parse_next(ctx, tokens)?;
+        let right: Expr = parse_next(tokens)?;
         expr = Expr::binary(expr, operator.clone(), right);
     }
 
@@ -141,41 +117,48 @@ where
 }
 
 fn parse_binary_family<F>(
-    ctx: &Context,
     tokens: &mut TokenIterator,
     family: TokenFamily,
     parse_next: F,
 ) -> Option<Expr>
 where
-    F: Fn(&Context, &mut TokenIterator) -> Option<Expr>,
+    F: Fn(&mut TokenIterator) -> Option<Expr>,
 {
-    parse_binary(ctx, tokens, |t| t.family() == Some(family), parse_next)
+    let res = parse_binary(tokens, |t| t.family() == Some(family), parse_next);
+    if res.is_none() {
+        // println!("failure to parse binary expr of [family <{:?}>]", family);
+    } else {
+        // println!("successfully parsed binary expr of [family <{:?}>]", family);
+    }
+    return res;
 }
 
 #[inline]
-fn parse_equalities(ctx: &Context, tokens: &mut TokenIterator) -> Option<Expr> {
-    parse_binary_family(ctx, tokens, TokenFamily::Equality, parse_comparisons)
+fn parse_equalities(tokens: &mut TokenIterator) -> Option<Expr> {
+    parse_binary_family(tokens, TokenFamily::Equality, parse_comparisons)
 }
 
-fn parse_comparisons(ctx: &Context, tokens: &mut TokenIterator) -> Option<Expr> {
-    parse_binary_family(ctx, tokens, TokenFamily::Comparison, parse_terms)
+fn parse_comparisons(tokens: &mut TokenIterator) -> Option<Expr> {
+    parse_binary_family(tokens, TokenFamily::Comparison, parse_terms)
 }
 
-fn parse_terms(ctx: &Context, tokens: &mut TokenIterator) -> Option<Expr> {
-    parse_binary_family(ctx, tokens, TokenFamily::Term, parse_factors)
+fn parse_terms(tokens: &mut TokenIterator) -> Option<Expr> {
+    parse_binary_family(tokens, TokenFamily::Term, parse_factors)
 }
 
-fn parse_factors(ctx: &Context, tokens: &mut TokenIterator) -> Option<Expr> {
-    parse_binary_family(ctx, tokens, TokenFamily::Factor, parse_unary)
+fn parse_factors(tokens: &mut TokenIterator) -> Option<Expr> {
+    parse_binary_family(tokens, TokenFamily::Factor, parse_unary)
 }
 
-fn parse_unary(ctx: &Context, tokens: &mut TokenIterator) -> Option<Expr> {
+fn parse_unary(tokens: &mut TokenIterator) -> Option<Expr> {
     if let Some(operator) = tokens.next_if(|t| t.family() == Some(TokenFamily::Unary)) {
-        let right = parse_unary(ctx, tokens)?;
+        let right = parse_unary(tokens)?;
 
+        // println!("successfully parsed a unary expr");
         return Some(Expr::unary(operator.clone(), right));
     } else {
-        return parse_primary(ctx, tokens);
+        // println!("failed to parse a unary expr");
+        return parse_primary(tokens);
     }
 }
 
@@ -193,13 +176,13 @@ fn match_family<'a>(
     tokens.next_if(|t| t.family() == Some(token_family))
 }
 
-fn parse_primary(ctx: &Context, tokens: &mut TokenIterator) -> Option<Expr> {
+fn parse_primary(tokens: &mut TokenIterator) -> Option<Expr> {
     if let Some(terminal) = match_family(tokens, TokenFamily::Terminal) {
+        // println!("Successfully parsed a primary expr.");
         return Some(Expr::Terminal(terminal.clone()));
     } else if match_type(tokens, TokenType::LeftParen).is_some() {
-        let expr = parse_expressions(ctx, tokens)?;
+        let expr = parse_expressions(tokens)?;
         consume(
-            ctx,
             tokens,
             TokenType::RightParen,
             "Expect ')' after expression.",
@@ -207,7 +190,6 @@ fn parse_primary(ctx: &Context, tokens: &mut TokenIterator) -> Option<Expr> {
         return Some(Expr::grouping(expr));
     } else {
         report_parse_error(
-            ctx,
             tokens.peek().expect(EOF_EXISTS_EXPECTATION_MESSAGE),
             "Expect expression.",
         );
@@ -218,7 +200,6 @@ fn parse_primary(ctx: &Context, tokens: &mut TokenIterator) -> Option<Expr> {
 /// Consumes and returns the requested token if available. Otherwise, reports an error
 /// and returns `None`.
 fn consume(
-    ctx: &Context,
     tokens: &mut TokenIterator,
     token_type: TokenType,
     error_message: &str,
@@ -227,7 +208,6 @@ fn consume(
         Some(token) => Some(token.clone()),
         None => {
             report_parse_error(
-                ctx,
                 tokens.peek().expect(EOF_EXISTS_EXPECTATION_MESSAGE),
                 error_message,
             );
@@ -252,7 +232,7 @@ fn peek_is_eof(tokens: &mut TokenIterator) -> bool {
 /// # Precondition:
 /// Eof must not have been consumed yet.
 ///
-/// Additionamlly, `synchronize` must be called as the last parse in a top-level
+/// Additionally, `synchronize` must be called as the last parse in a top-level
 /// function that assumes that Eof hasn't been consumed yet.
 fn synchronize(tokens: &mut TokenIterator) {
     // This is the problematic line. Notice how, if called when Eof is the next and
@@ -271,20 +251,52 @@ fn synchronize(tokens: &mut TokenIterator) {
     }
 }
 
+fn fmt_parse_error(line_number: usize, at: &str, message: &str) -> String {
+    format!(
+        "[line {}] Error{}{}: {}",
+        line_number,
+        if at.is_empty() { "" } else { " " },
+        at,
+        message
+    )
+}
+
 static EOF_EXISTS_EXPECTATION_MESSAGE: &str = "\
     Only top-level productions should be able to advance past EOF. Either there\n\
     is no EOF Token at the end of tokens, which is a bug in the scanner, or there\n\
     is a non-top-level production that consumes Eof.";
 
-fn report_parse_error(ctx: &Context, invalid_token: &Token, message: &str) {
+fn report_parse_error(invalid_token: &Token, message: &str) {
     let at = if invalid_token.token_type == TokenType::Eof {
         String::from("at end")
     } else {
         format!("at '{}'", invalid_token.lexeme)
     };
-    ctx.report_error(invalid_token.line_number, &at, &message);
+    println!(
+        "{}",
+        fmt_parse_error(invalid_token.line_number, &at, &message)
+    );
 }
 
-pub fn parse<'a, 'b>(ctx: &Context, tokens: &Vec<Token>) -> Option<Expr> {
-    parse_expressions(ctx, &mut tokens.iter().peekable())
+/// # Lox Grammar:
+///
+/// ```antlr
+///  expression: equality ;
+///  equality:   comparison (("!=" | "==") comparison)* ;
+/// comparison:  term ((">" | ">=" | "<" | "<=") term)* ;
+/// term:        factor (("-" | "+") factor)* ;
+/// factor:      unary  (("/" | "*") unary)* ;
+/// unary:       ("!" | "-") unary | primary ;
+/// primary:     NUMBER | STRING | "true" | "false" | "nil" | "(" expression ")" ;
+/// ```
+///
+/// There are some artifacts from an abandoned effort to improve the syntax of comparisons
+/// by making
+pub fn parse<'a, 'b>(tokens: &Vec<Token>) -> Option<Expr> {
+    let Some(e) = parse_expressions(&mut tokens.iter().peekable()) else {
+        // println!("parse failure propagating upwards...");
+        return None;
+    };
+    // println!("parse successful");
+    return Some(e);
 }

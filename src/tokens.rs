@@ -2,15 +2,14 @@
 //! The scanner is designed for UTF-8, but should be generic over string
 //! encodings.
 
+use crate::config::Config;
 use std::{iter::Peekable, str::Chars};
 
-use crate::context::Context;
-
-#[derive(Debug)]
-pub struct ScanError<'a> {
-    pub line_number: usize,
-    pub message: &'a str,
-}
+// #[derive(Debug)]
+// pub struct ScanError<'a> {
+//     pub line_number: usize,
+//     pub message: &'a str,
+// }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenType {
@@ -76,10 +75,10 @@ pub enum TokenFamily {
     SyncPoint,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum Literal {
     Bool(bool),
-    Null,
+    Nil,
     String(String),
     Identifier(String),
     Number(f64),
@@ -89,17 +88,24 @@ impl Literal {
     pub fn pretty_print(&self) -> String {
         match &self {
             Literal::Bool(b) => b.to_string(),
-            Literal::Null => String::from("null"),
-            Literal::String(s) => s.clone(),
+            Literal::Nil => String::from("nil"),
+            Literal::String(s) => format!("\"{}\"", s.clone()),
             Literal::Identifier(s) => s.clone(),
-            Literal::Number(n) => n.to_string(),
+            Literal::Number(n) => n.to_string().trim_end_matches(".0").to_string(),
+        }
+    }
+
+    pub fn is_string(&self) -> bool {
+        match &self {
+            Literal::String(_) => true,
+            _ => false,
         }
     }
 }
 
-pub fn scan_tokens(ctx: &Context, source_code: &str) -> Vec<Token> {
+pub fn scan_tokens(cfg: &Config, source_code: &str) -> (Vec<Token>, bool) {
     let scanner = Scanner::new(source_code);
-    return scanner.scan_tokens(ctx);
+    return scanner.scan_tokens(cfg);
 }
 
 #[derive(Clone, Debug)]
@@ -193,6 +199,7 @@ struct Scanner<'a> {
     lexeme: String,
     line_number: usize,
     tokens: Vec<Token>,
+    had_error: bool,
     on_error: bool,
 }
 
@@ -204,6 +211,7 @@ impl<'a> Scanner<'a> {
             lexeme: String::new(),
             line_number: 1,
             tokens: Vec::new(),
+            had_error: false,
             on_error: false,
         }
     }
@@ -212,18 +220,18 @@ impl<'a> Scanner<'a> {
         return self.peek().is_none();
     }
 
-    pub fn scan_tokens(mut self, ctx: &Context) -> Vec<Token> {
+    pub fn scan_tokens(mut self, _cfg: &Config) -> (Vec<Token>, bool) {
         while !self.is_at_end() {
             self.start_position += self.lexeme.len();
             self.lexeme = String::new();
-            self.scan_token(ctx)
+            self.scan_token();
         }
         let eof_token = Token::new(self.line_number, TokenType::Eof, String::new(), None);
         self.tokens.push(eof_token);
-        return self.tokens;
+        return (self.tokens, self.had_error);
     }
 
-    fn scan_token(&mut self, ctx: &Context) {
+    fn scan_token(&mut self) {
         let mut unexpected_char_error = false;
         match self.advance() {
             '(' => self.add_token(TokenType::LeftParen),
@@ -276,13 +284,13 @@ impl<'a> Scanner<'a> {
             }
             ' ' | '\r' | '\t' => (),
             '\n' => self.line_number += 1,
-            '"' => self.scan_string(ctx),
+            '"' => self.scan_string(),
             'a'..='z' | 'A'..='Z' | '_' => self.scan_identifier(),
             '0'..='9' => self.scan_number(),
             _ => unexpected_char_error = true,
         }
         if !self.on_error && unexpected_char_error {
-            report_scan_error(ctx, self.line_number, "Unexpected character");
+            self.report_scan_error(self.line_number, "Unexpected character");
         }
     }
 
@@ -295,11 +303,11 @@ impl<'a> Scanner<'a> {
             "and" => self.add_token(TokenType::And),
             "class" => self.add_token(TokenType::Class),
             "else" => self.add_token(TokenType::Else),
-            "false" => self.add_token(TokenType::False),
+            "false" => self.add_token_literal(TokenType::False, Literal::Bool(false)),
             "for" => self.add_token(TokenType::For),
             "fun" => self.add_token(TokenType::Fun),
             "if" => self.add_token(TokenType::If),
-            "nil" => self.add_token(TokenType::Nil),
+            "nil" => self.add_token_literal(TokenType::Nil, Literal::Nil),
             "or" => self.add_token(TokenType::Or),
             "print" => self.add_token(TokenType::Print),
             "return" => self.add_token(TokenType::Return),
@@ -361,7 +369,7 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    fn scan_string(&mut self, ctx: &Context) {
+    fn scan_string(&mut self) {
         while !(self.match_char('"') || self.is_at_end()) {
             if self.peek() == Some('\n') {
                 self.line_number += 1;
@@ -370,7 +378,7 @@ impl<'a> Scanner<'a> {
         }
 
         if self.is_at_end() {
-            report_scan_error(ctx, self.line_number, "unterminated string.");
+            self.report_scan_error(self.line_number, "unterminated string.");
             return;
         }
 
@@ -408,6 +416,11 @@ impl<'a> Scanner<'a> {
         ))
     }
 
+    fn report_scan_error(&mut self, line_number: usize, message: &str) {
+        println!("{}", fmt_error(line_number, "", message));
+        self.had_error = true;
+    }
+
     fn match_char(&mut self, c: char) -> bool {
         if self.peek() == Some(c) {
             self.advance();
@@ -440,6 +453,12 @@ fn is_alphanumeric(c: char) -> bool {
     }
 }
 
-fn report_scan_error(ctx: &Context, line_number: usize, message: &str) {
-    ctx.report_error(line_number, "", message);
+fn fmt_error(line_number: usize, at: &str, message: &str) -> String {
+    format!(
+        "[line {}] Error{}{}: {}",
+        line_number,
+        if at.is_empty() { "" } else { " " },
+        at,
+        message
+    )
 }

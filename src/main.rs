@@ -1,10 +1,13 @@
-mod ast;
-mod context;
+mod expr;
+mod stmt;
+mod config;
+mod interpreter;
 mod tokens;
-use context::Context;
+use config::Config;
+use interpreter::Interpreter;
 use std::{
     env, fs,
-    io::{self, Write, stdin},
+    io::{self, stdin, Write},
     process,
 };
 
@@ -12,12 +15,12 @@ fn main() -> Result<(), ()> {
     let args: Vec<String> = env::args().collect();
     println!("{args:?}");
 
-    let ctx = Context::default();
+    let cfg = Config::default();
 
     // This block will typically return only in the case of run_file.
     match args.len() {
-        1 => run_prompt(&ctx),
-        2 => run_file(&ctx, &args[1]),
+        1 => run_prompt(&cfg),
+        2 => run_file(&cfg, &args[1]),
         _ => {
             println!("Usage: rlox [script]");
             process::exit(1);
@@ -27,8 +30,9 @@ fn main() -> Result<(), ()> {
 }
 
 /// Maintains state. Passes newline-separated stdin input to run.
-fn run_prompt(ctx: &Context) -> Option<()> {
+fn run_prompt(cfg: &Config) -> Option<()> {
     // There are no break statements, so the loop has the bottom type.
+    // let mut interpreter_state = InterpreterState::new();
     loop {
         // prompt
         print!("> ");
@@ -41,29 +45,34 @@ fn run_prompt(ctx: &Context) -> Option<()> {
         let read_result = stdin().read_line(&mut line_of_code);
 
         if read_result.map_or(false, |n| n == 0) {
+            println!("read failure");
             return None;
         }
 
-        run(ctx, &line_of_code);
-
-        ctx.unset_error();
+        if let Some(_new_state) = run(cfg, &line_of_code) {
+            // interpreter_state = new_state;
+        } else {
+            println!("run failure");
+        }
     }
 }
 
-fn run_file(ctx: &Context, file_path: &str) -> Option<()> {
+fn run_file(cfg: &Config, file_path: &str) -> Option<()> {
     let file_contents = fs::read_to_string(file_path).expect("invalid filepath");
-    return run(ctx, &file_contents);
+    return run(cfg, &file_contents);
 }
 
-fn run(ctx: &Context, source_code: &str) -> Option<()> {
-    let tokens = tokens::scan_tokens(ctx, source_code);
-    if ctx.config.stop_after_scan_error && ctx.had_error() {
+fn run(cfg: &Config, source_code: &str) -> Option<()> {
+    let (tokens, had_error) = tokens::scan_tokens(cfg, source_code);
+    let stmts = stmt::parse(&mut tokens.iter().peekable())?;
+    if had_error {
         return None;
     }
-
-    let expr = ast::parse(ctx, &tokens)?;
-    ctx.had_error().then_some(())?;
-
-    println!("{}", expr.pretty_print());
+    let mut interpreter = Interpreter::new();
+    for stmt in stmts {
+        stmt.exec(&mut interpreter)
+            .or_else(|e| Err(println!("{e}")))
+            .ok()?;
+    }
     return Some(());
 }
