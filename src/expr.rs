@@ -1,4 +1,3 @@
-use crate::tokens::Literal;
 use crate::tokens::Token;
 use crate::tokens::TokenFamily;
 use crate::tokens::TokenType;
@@ -16,6 +15,7 @@ pub enum Expr {
         operator: Token,
         right: Box<Expr>,
     },
+    Variable(Token),
     Terminal(Token),
 }
 
@@ -54,7 +54,10 @@ impl Expr {
             Expr::Grouping(expr) => format!("(group {})", expr.pretty_print()),
             Expr::Unary { operator, right } => {
                 format!("({} {})", operator.lexeme, right.pretty_print())
-            }
+            },
+            Expr::Variable(name) => {
+                todo!()
+            },
             Expr::Terminal(token) => token.pretty_print(),
         }
     }
@@ -234,7 +237,7 @@ fn peek_is_eof(tokens: &mut TokenIterator) -> bool {
 ///
 /// Additionally, `synchronize` must be called as the last parse in a top-level
 /// function that assumes that Eof hasn't been consumed yet.
-fn synchronize(tokens: &mut TokenIterator) {
+pub fn synchronize(tokens: &mut TokenIterator) {
     // This is the problematic line. Notice how, if called when Eof is the next and
     // last token in tokens, this could break the EOF_EXISTS_EXPECTATION_MESSAGE.
     let mut previous = tokens.next();
@@ -287,7 +290,9 @@ fn report_parse_error(invalid_token: &Token, message: &str) {
 /// term:        factor (("-" | "+") factor)* ;
 /// factor:      unary  (("/" | "*") unary)* ;
 /// unary:       ("!" | "-") unary | primary ;
-/// primary:     NUMBER | STRING | "true" | "false" | "nil" | "(" expression ")" ;
+/// primary:     NUMBER | STRING | IDENTIFIER |
+///              "true" | "false" |
+///               "nil" | "(" expression ")" ;
 /// ```
 ///
 /// There are some artifacts from an abandoned effort to improve the syntax of comparisons

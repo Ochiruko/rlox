@@ -9,17 +9,24 @@ type TokenIterator<'a> = Peekable<Iter<'a, Token>>;
 
 /// **Lox Statement Grammar**:
 /// ```antlr
-/// program:   statement* EOF ;
-/// statement: exprStmt | printStmt ;
-/// exprStmt:  expression ";" ;
-/// printStmt: "print" expression ";" ;
+/// program:     declaration* EOF ;
+/// declaration: varDecl | statement ;
+/// varDecl: "var" IDENTIFIER ("=" expression)? ";" ;
+/// statement:   exprStmt | printStmt | varDeclStmt ;
+/// exprStmt:    expression ";" ;
+/// printStmt:   "print" expression ";" ;
 /// ```
 ///
 /// **To-do**
 /// functions
+
 pub enum Stmt {
     Print(Expr),
     Expr(Expr),
+    Var {
+        name: Token,
+        initializer: Option<Expr>,
+    }
 }
 
 impl Stmt {
@@ -28,7 +35,7 @@ impl Stmt {
             Stmt::Print(expr) => {
                 let expr_value = interpreter.eval(expr);
                 match expr_value {
-                    Ok(v) => Ok(print!("{}", v.pretty_print())),
+                    Ok(v) => Ok(println!("{}", v.pretty_print())),
                     Err(e) => Err(e),
                 }
             },
@@ -62,6 +69,33 @@ fn non_eof_peek<'a>(tokens: &mut TokenIterator<'a>) -> Option<&'a Token> {
     }
 }
 
+/// Precondition: tokens cannot be empty.
+pub fn parse_declaration(tokens: &mut TokenIterator) -> Option<Stmt> {
+    let next_token = tokens.peek().expect("precondition was violated!");
+    let parse_result = if next_token.token_type == TokenType::Var {
+        tokens.next();
+        parse_var_declaration(tokens)
+    } else {
+        parse_statement(tokens)
+    };
+    if let Some(decl) = parse_result {
+        return Some(decl);
+    } else {
+        expr::synchronize(tokens);
+        return None;
+    }
+}
+
+pub fn parse_statement(tokens: &mut TokenIterator) -> Option<Stmt> {
+    match token.token_type {
+        TokenType::Print => {
+            tokens.next();
+            expr::parse_expressions(tokens).map(|e| Stmt::Print(e))
+        },
+        _ => expr::parse_expressions(tokens).map(|e| Stmt::Expr(e)),
+    }
+}
+
 /// Expects tokens to be ended by an EOF.
 // Implementation detail: I build a list of statements. If any errors occur, I replace the
 // statements with a None, and
@@ -76,7 +110,7 @@ pub fn parse(tokens: &mut TokenIterator) -> Option<Vec<Stmt>> {
             },
             _ => expr::parse_expressions(tokens).map(|e| Stmt::Expr(e)),
         };
-        let Some((next_stmt, stmts)) = maybe_next_stmt.zip(maybe_stmts.as_mut()) else {
+        let Some((next_stmt, stmts)) = parse_declaration(tokens).zip(maybe_stmts.as_mut()) else {
             maybe_stmts = None;
             continue;
         };
